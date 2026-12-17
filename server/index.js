@@ -110,7 +110,7 @@ app.get('/api/dashboard', async (request, response) => {
       apiGet('/stats/ventas/resumen', filters),
       apiGet('/stats/ventas/por-periodo', { ...filters, granularidad: 'dia', incluir_totales: true }),
       apiGet('/stats/ventas/por-producto', { ...filters, top: 12 }),
-      apiGet('/stats/ventas/por-vendedor', { desde, hasta, pdv, top: sellerId ? 200 : 4 }),
+      apiGet('/stats/ventas/por-vendedor', { desde, hasta, pdv, top: sellerId ? 200 : 10 }),
       apiGet('/stats/ventas/por-hora', { ...filters, agrupar_por_dia_semana: false }),
       getAllOrders(filters),
     ]).then(([summary, series, productRanking, sellerRanking, hourly, orders]) => {
