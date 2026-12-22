@@ -70,22 +70,37 @@ function excludeGiftProducts(items = []) {
 //Obtiene todos los pedidos de la API de Callcenter, paginando si es necesario
 async function getAllOrders(filters) {
   const pageSize = 1000
-  const items = []
-  let offset = 0
-
-  while (true) {
-    const payload = await apiGet('/pedidos', { ...filters, limit: pageSize, offset })
-    const page = getItems(payload)
-    items.push(...page)
-    if (page.length < pageSize) break
-    offset += pageSize
+  const firstPayload = await apiGet('/pedidos', {
+    ...filters,
+    limit: pageSize,
+    offset: 0
+  })
+  const items = getItems(firstPayload)
+  const total = firstPayload?.pagination?.total ?? items.length
+  if (items.length < total) {
+    const requests = []
+    for (let offset = pageSize; offset < total; offset += pageSize) {
+      requests.push(
+        apiGet('/pedidos', {
+          ...filters,
+          limit: pageSize,
+          offset
+        })
+      )
+    }
+    const pages = await Promise.all(requests)
+    for (const payload of pages) {
+      items.push(...getItems(payload))
+    }
   }
-
   const seenOrderIds = new Set()
   const uniqueItems = items.filter((item) => {
     if (item?.id === undefined || item?.id === null) return true
+
     const id = String(item.id)
+
     if (seenOrderIds.has(id)) return false
+
     seenOrderIds.add(id)
     return true
   })

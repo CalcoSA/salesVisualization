@@ -68,7 +68,7 @@ function App() {
           })
       const pdvsPromise = pdvsLoaded
         ? Promise.resolve(pdvs)
-        : fetch('/api/pdvs?desde=2026-05-01&hasta=2026-05-31')
+        : fetch('/api/pdvs')
           .then(async (result) => {
             if (!result.ok) throw new Error('No se pudieron cargar los puntos de venta')
             return result.json() as Promise<Array<{ nombre: string; num_pedidos_90d: number }>>
