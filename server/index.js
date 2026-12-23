@@ -11,7 +11,7 @@ const dashboardRequests = new Map()
 const pdvRequests = new Map()
 const sellerCache = new Map()
 const sellerRequests = new Map()
-const excludedProductNames = new Set(['Bono de Regalo $50,000','Bono de Regalo $100,000','Bono de Regalo $200,000','Domicilio'])
+const excludedProductNames = new Set(['Bono de Regalo $50,000','Bono de Regalo $70,000','Bono de Regalo $100,000','Bono de Regalo $200,000','Domicilio'])
 let pdvCache = null
 
 if (!apiKey) console.warn('CALLCENTER_API_KEY no está definida; las consultas protegidas fallarán.')
@@ -19,10 +19,29 @@ if (!apiKey) console.warn('CALLCENTER_API_KEY no está definida; las consultas p
 app.use(cors())
 //Autenticación con la API de Callcenter
 async function apiGet(path, params) {
-  const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== ''))
-  const response = await fetch(`${apiBase}${path}?${query}`, { headers: { 'X-API-Key': apiKey } })
-  if (!response.ok) throw new Error(`Callcenter API respondió ${response.status}`)
-  return response.json()
+  const start = Date.now()
+  const query = new URLSearchParams(
+    Object.entries(params).filter(([, value]) => value !== undefined && value !== '')
+  )
+
+  try {
+    const response = await fetch(`${apiBase}${path}?${query}`, {
+      headers: { 'X-API-Key': apiKey }
+    })
+
+    if (!response.ok) {
+      throw new Error(`Callcenter API respondió ${response.status}`)
+    }
+
+    const data = await response.json()
+
+    console.log(`[API] ${path}: ${Date.now() - start} ms`)
+
+    return data
+  } catch (error) {
+    console.error(`[API ERROR] ${path}: ${Date.now() - start} ms`, error.message)
+    throw error
+  }
 }
 //Normalización de la lista de PDV para que tengan un formato consistente y se puedan filtrar correctamente
 function normalizarPdvs(payload) {
@@ -109,6 +128,7 @@ async function getAllOrders(filters) {
 }
 //Endpoint para obtener los datos del dashboard, con caching y manejo de requests compartidos(opotimización para evitar múltiples requests a la API de Callcenter)
 app.get('/api/dashboard', async (request, response) => {
+  const dashboardStart = Date.now()
   const { desde, hasta, pdv, vendedor } = request.query
   if (!desde || !hasta) return response.status(400).json({ message: 'desde y hasta son obligatorios' })
   const sellerId = vendedor === undefined || vendedor === '' ? undefined : Number(vendedor)
@@ -117,7 +137,10 @@ app.get('/api/dashboard', async (request, response) => {
   }
   const cacheKey = JSON.stringify({ desde, hasta, pdv: pdv || '', vendedor: sellerId || '' })
   const cached = dashboardCache.get(cacheKey)
-  if (cached && cached.expiresAt > Date.now()) return response.json(cached.data)
+  if (cached && cached.expiresAt > Date.now()) {
+      console.log(`[DASHBOARD CACHE] ${desde} a ${hasta}`)
+      return response.json(cached.data)
+  }
   const filters = { desde, hasta, pdv, vendedor: sellerId }
   let sharedRequest = dashboardRequests.get(cacheKey)
   if (!sharedRequest) {
@@ -145,7 +168,11 @@ app.get('/api/dashboard', async (request, response) => {
     dashboardRequests.set(cacheKey, sharedRequest)
   }
   try {
-    response.json(await sharedRequest)
+    const data = await sharedRequest
+    console.log(
+      `[DASHBOARD] ${desde} a ${hasta}: ${Date.now() - dashboardStart} ms`
+    )
+    response.json(data)
   } catch (error) {
     response.status(502).json({ message: error instanceof Error ? error.message : 'No se pudo consultar la API' })
   }
