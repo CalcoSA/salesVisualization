@@ -11,6 +11,33 @@ const dashboardRequests = new Map()
 const pdvRequests = new Map()
 const sellerCache = new Map()
 const sellerRequests = new Map()
+// Consulta compartida de estadísticas de vendedoras
+async function getSellerStats({ desde, hasta, pdv }) {
+  const cacheKey = JSON.stringify({ desde, hasta, pdv: pdv || '' })
+  const cached = sellerCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data
+  }
+  let sharedRequest = sellerRequests.get(cacheKey)
+  if (!sharedRequest) {
+    sharedRequest = apiGet('/stats/ventas/por-vendedor', {
+      desde,
+      hasta,
+      pdv,
+      top: 200
+    })
+      .then((payload) => {
+        sellerCache.set(cacheKey, {
+          data: payload,
+          expiresAt: Date.now() + 5 * 60_000
+        })
+        return payload
+      })
+      .finally(() => sellerRequests.delete(cacheKey))
+    sellerRequests.set(cacheKey, sharedRequest)
+  }
+  return sharedRequest
+}
 const excludedProductNames = new Set(['Bono de Regalo $50,000','Bono de Regalo $70,000','Bono de Regalo $100,000','Bono de Regalo $200,000','Domicilio'])
 let pdvCache = null
 
@@ -148,7 +175,7 @@ app.get('/api/dashboard', async (request, response) => {
       apiGet('/stats/ventas/resumen', filters),
       apiGet('/stats/ventas/por-periodo', { ...filters, granularidad: 'dia', incluir_totales: true }),
       apiGet('/stats/ventas/por-producto', { ...filters, top: 12 }),
-      apiGet('/stats/ventas/por-vendedor', { desde, hasta, pdv, top: sellerId ? 200 : 10 }),
+      getSellerStats({ desde, hasta, pdv }),
       apiGet('/stats/ventas/por-hora', { ...filters, agrupar_por_dia_semana: false }),
       getAllOrders(filters),
     ]).then(([summary, series, productRanking, sellerRanking, hourly, orders]) => {
@@ -156,9 +183,12 @@ app.get('/api/dashboard', async (request, response) => {
         summary,
         series,
         productRanking: { ...productRanking, items: excludeGiftProducts(productRanking?.items || []) },
-        sellerRanking: sellerId
-          ? { ...sellerRanking, items: (sellerRanking?.items || []).filter((item) => String(item.cod_dimension) === String(sellerId)) }
-          : sellerRanking,
+        sellerRanking: {
+        ...sellerRanking,
+        items: (sellerRanking?.items || [])
+        .filter((item) => !sellerId || String(item.cod_dimension) === String(sellerId))
+        .slice(0, 10),
+        },
         hourly,
         orders,
       }
@@ -180,36 +210,39 @@ app.get('/api/dashboard', async (request, response) => {
 // Entrega vendedoras con actividad en el rango de fechas y PDV seleccionados.
 app.get('/api/vendedoras', async (request, response) => {
   const { desde, hasta, pdv } = request.query
-  if (!desde || !hasta) return response.status(400).json({ message: 'desde y hasta son obligatorios' })
-  const cacheKey = JSON.stringify({ desde, hasta, pdv: pdv || '' })
-  const cached = sellerCache.get(cacheKey)
-  if (cached && cached.expiresAt > Date.now()) return response.json(cached.data)
-  let sharedRequest = sellerRequests.get(cacheKey)
-  if (!sharedRequest) {
-    sharedRequest = apiGet('/stats/ventas/por-vendedor', { desde, hasta, pdv, top: 200 })
-      .then((payload) => getItems(payload)
-        .filter((item) => item?.cod_dimension !== undefined && item?.cod_dimension !== null && item?.dimension)
-        .map((item) => ({
-          id: String(item.cod_dimension),
-          nombre: String(item.dimension).trim(),
-          num_pedidos: Number(item.num_pedidos || 0),
-          ticket_promedio: String(item.ticket_promedio || ''),
-          total: String(item.total || ''),
-        }))
-        .filter((seller) => seller.nombre)
-        .sort((first, second) => first.nombre.localeCompare(second.nombre, 'es')))
-      .then((items) => {
-        const uniqueItems = items.filter((seller, index) => items.findIndex((candidate) => candidate.id === seller.id) === index)
-        sellerCache.set(cacheKey, { data: uniqueItems, expiresAt: Date.now() + 5 * 60_000 })
-        return uniqueItems
-      })
-      .finally(() => sellerRequests.delete(cacheKey))
-    sellerRequests.set(cacheKey, sharedRequest)
+  if (!desde || !hasta) {
+    return response.status(400).json({ message: 'desde y hasta son obligatorios' })
   }
   try {
-    response.json(await sharedRequest)
+    const payload = await getSellerStats({ desde, hasta, pdv })
+    const items = getItems(payload)
+      .filter((item) =>
+        item?.cod_dimension !== undefined &&
+        item?.cod_dimension !== null &&
+        item?.dimension
+      )
+      .map((item) => ({
+        id: String(item.cod_dimension),
+        nombre: String(item.dimension).trim(),
+        num_pedidos: Number(item.num_pedidos || 0),
+        ticket_promedio: String(item.ticket_promedio || ''),
+        total: String(item.total || ''),
+      }))
+      .filter((seller) => seller.nombre)
+      .sort((first, second) =>
+        first.nombre.localeCompare(second.nombre, 'es')
+      )
+    const uniqueItems = items.filter(
+      (seller, index) =>
+        items.findIndex((candidate) => candidate.id === seller.id) === index
+    )
+    response.json(uniqueItems)
   } catch (error) {
-    response.status(502).json({ message: error instanceof Error ? error.message : 'No se pudieron consultar las vendedoras' })
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudieron consultar las vendedoras'
+    })
   }
 })
 //Endpoint para obtener la lista de PDV
