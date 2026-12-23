@@ -106,7 +106,7 @@ function App() {
     }
   }, [])
 
-  const excludedProducts = new Set(['Bono de Regalo $50,000', 'Bono de Regalo $100,000'])
+  const excludedProducts = new Set(['Bono de Regalo $50,000','Bono de Regalo $70,000','Bono de Regalo $100,000','Bono de Regalo $200,000','Domicilio'])
   const kpis = data.summary?.kpis
   const series = data.series?.items || []
   const product = (data.productRanking?.items || []).filter((item) => {
