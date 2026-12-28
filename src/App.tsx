@@ -19,6 +19,29 @@ const money = (value: string | number | undefined) => new Intl.NumberFormat('es-
 const dateLabel = (date: string) => new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short' }).format(new Date(`${date}T12:00:00`)).replace('.', '')
 const orderDateLabel = (date: string) => new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(date))
 
+function Skeleton({
+  className = '',
+  style,
+}: {
+  className?: string
+  style?: React.CSSProperties
+}) {
+  return <div className={`skeleton ${className}`} style={style} aria-hidden="true" />
+}
+function ChartSkeleton() {
+  return (
+    <div className="skeleton-chart">
+      {[45, 70, 55, 90, 65, 80, 40, 75, 60].map((height, index) => (
+        <Skeleton
+          key={index}
+          className="skeleton-bar"
+          style={{ height: `${height}%` } as React.CSSProperties}
+        />
+      ))}
+    </div>
+  )
+}
+
 function App() {
   const today = new Date()
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10)
@@ -35,6 +58,15 @@ function App() {
   const [data, setData] = useState<Dashboard>({})
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+
+  const [sectionLoading, setSectionLoading] = useState({
+    summary: false,
+    series: false,
+    productRanking: false,
+    sellerRanking: false,
+    hourly: false,
+    orders: false,
+  })
   const sellerFilterKey = JSON.stringify({ desde, hasta, pdv: selectedPdv })
   const pdvOptions = useMemo(
     () => pdvs.filter((pdv, index, items) => {
@@ -46,50 +78,147 @@ function App() {
   const load = async () => {
     setLoading(true)
     setError('')
-    setSellerOptionsLoading(sellerOptionsFilterKey !== sellerFilterKey)
-    setSellerOptionsError('')
-    try {
-      const query = new URLSearchParams({
-        desde,
-        hasta,
-        ...(selectedSeller ? { vendedor: selectedSeller } : {}),
-        ...(selectedPdv ? { pdv: selectedPdv } : {}),
-      })
-      const dashboardPromise = fetch(`/api/dashboard?${query}`).then(async (result) => {
-        if (!result.ok) throw new Error('No se pudieron actualizar los datos')
-        return result.json() as Promise<Dashboard>
-      })
-      const sellersPromise = sellerOptionsFilterKey === sellerFilterKey
-        ? Promise.resolve(sellerOptions)
-        : fetch(`/api/vendedoras?${new URLSearchParams({ desde, hasta, ...(selectedPdv ? { pdv: selectedPdv } : {}) })}`)
-          .then(async (result) => {
-            if (!result.ok) throw new Error('No se pudieron cargar las vendedoras')
-            return result.json() as Promise<SellerOption[]>
-          })
-      const pdvsPromise = pdvsLoaded
-        ? Promise.resolve(pdvs)
-        : fetch('/api/pdvs')
-          .then(async (result) => {
-            if (!result.ok) throw new Error('No se pudieron cargar los puntos de venta')
-            return result.json() as Promise<Array<{ nombre: string; num_pedidos_90d: number }>>
-          })
+    setData({})
 
-      const [dashboard, sellers, availablePdvs] = await Promise.all([dashboardPromise, sellersPromise, pdvsPromise])
-      setData(dashboard)
-      setSellerOptions(sellers)
-      setSellerOptionsFilterKey(sellerFilterKey)
-      setSelectedSeller((current) => current && !sellers.some((seller) => seller.id === current) ? '' : current)
-      setPdvs(availablePdvs)
-      setPdvsLoaded(true)
-      window.localStorage.setItem(pdvStorageKey, JSON.stringify(availablePdvs))
+    setSectionLoading({
+      summary: true,
+      series: true,
+      productRanking: true,
+      sellerRanking: true,
+      hourly: true,
+      orders: true,
+  })
+
+  setSellerOptionsLoading(sellerOptionsFilterKey !== sellerFilterKey)
+  setSellerOptionsError('')
+
+  const query = new URLSearchParams({
+    desde,
+    hasta,
+    ...(selectedSeller ? { vendedor: selectedSeller } : {}),
+    ...(selectedPdv ? { pdv: selectedPdv } : {}),
+  })
+
+  const errors: string[] = []
+
+  const requestSection = async (
+    key: keyof Dashboard,
+    endpoint: string,
+    label: string,
+  ) => {
+    try {
+      const result = await fetch(`${endpoint}?${query}`)
+
+      if (!result.ok) {
+        throw new Error(`No se pudieron cargar ${label}`)
+      }
+
+      const section = await result.json()
+
+      setData((current) => ({
+        ...current,
+        [key]: section,
+      }))
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Ocurrió un error inesperado')
-      setSellerOptionsError(reason instanceof Error ? reason.message : 'Error al cargar las vendedoras')
+      errors.push(
+        reason instanceof Error ? reason.message : `Error al cargar ${label}`,
+      )
     } finally {
-      setLoading(false)
-      setSellerOptionsLoading(false)
+      setSectionLoading((current) => ({
+        ...current,
+        [key]: false,
+      }))
     }
   }
+
+  try {
+    const tasks = [
+      requestSection('summary', '/api/dashboard/resumen', 'los indicadores'),
+      requestSection('series', '/api/dashboard/series', 'la evolución'),
+      requestSection('productRanking', '/api/dashboard/productos', 'los productos'),
+      requestSection('sellerRanking', '/api/dashboard/vendedoras', 'las vendedoras'),
+      requestSection('hourly', '/api/dashboard/horas', 'las ventas por hora'),
+      requestSection('orders', '/api/dashboard/pedidos', 'los pedidos'),
+    ]
+
+    const sellersTask = (async () => {
+      if (sellerOptionsFilterKey === sellerFilterKey) return
+
+      try {
+        const result = await fetch(
+          `/api/vendedoras?${new URLSearchParams({
+            desde,
+            hasta,
+            ...(selectedPdv ? { pdv: selectedPdv } : {}),
+          })}`,
+        )
+
+        if (!result.ok) {
+          throw new Error('No se pudieron cargar las vendedoras')
+        }
+
+        const sellers = await result.json() as SellerOption[]
+
+        setSellerOptions(sellers)
+        setSellerOptionsFilterKey(sellerFilterKey)
+
+        setSelectedSeller((current) =>
+          current && !sellers.some((seller) => seller.id === current)
+            ? ''
+            : current,
+        )
+      } catch (reason) {
+        const message = reason instanceof Error
+          ? reason.message
+          : 'Error al cargar las vendedoras'
+
+        setSellerOptionsError(message)
+        errors.push(message)
+      } finally {
+        setSellerOptionsLoading(false)
+      }
+    })()
+
+    const pdvsTask = (async () => {
+      if (pdvsLoaded) return
+
+      try {
+        const result = await fetch('/api/pdvs')
+
+        if (!result.ok) {
+          throw new Error('No se pudieron cargar los puntos de venta')
+        }
+
+        const availablePdvs = await result.json() as Array<{
+          nombre: string
+          num_pedidos_90d: number
+        }>
+
+        setPdvs(availablePdvs)
+        setPdvsLoaded(true)
+        window.localStorage.setItem(
+          pdvStorageKey,
+          JSON.stringify(availablePdvs),
+        )
+      } catch (reason) {
+        errors.push(
+          reason instanceof Error
+            ? reason.message
+            : 'Error al cargar los puntos de venta',
+        )
+      }
+    })()
+
+    await Promise.all([...tasks, sellersTask, pdvsTask])
+
+    if (errors.length) {
+      setError(errors.join('. '))
+    }
+  } finally {
+    setLoading(false)
+    setSellerOptionsLoading(false)
+  }
+}
 
   useEffect(() => {
     try {
@@ -230,26 +359,170 @@ function App() {
       </section>
       {error && <div className="error-banner">{error}. Revisa que el servidor esté ejecutándose y vuelve a intentar.</div>}
       <section className="kpi-grid">
-        <Kpi label="Ventas totales" value={money(kpis?.total)} note="Monto total registrado" accent="" />
-        <Kpi label="Pedidos" value={kpis?.num_pedidos?.toLocaleString('es-AR') || '—'} note="Órdenes confirmadas" accent="" />
-        <Kpi label="Ticket promedio" value={money(kpis?.ticket_promedio)} note="Valor promedio por pedido" accent="" />
-        <Kpi label="PDV activos" value={kpis?.num_pdvs_activos?.toString() || '—'} note="Con actividad en el período" accent="" />
+        {sectionLoading.summary ? (
+          Array.from({ length: 4 }).map((_, index) => (
+            <article className="kpi" key={index}>
+              <Skeleton className="skeleton-text" />
+              <Skeleton className="skeleton-value" />
+            </article>
+        ))
+      ) : (
+        <>
+          <Kpi label="Ventas totales" value={money(kpis?.total)} note="Monto total registrado" accent="" />
+          <Kpi label="Pedidos" value={kpis?.num_pedidos?.toLocaleString('es-AR') || '—'} note="Órdenes confirmadas" accent="" />
+          <Kpi label="Ticket promedio" value={money(kpis?.ticket_promedio)} note="Valor promedio por pedido" accent="" />
+          <Kpi label="PDV activos" value={kpis?.num_pdvs_activos?.toString() || '—'} note="Con actividad en el período" accent="" />
+        </>
+      )}
       </section>
 
       {/* Panel de ventas general */}
       <section className="dashboard-grid">
-        <article className="panel trend-panel"><PanelHeading title="Evolución de ventas" meta="Monto por día" /><div className="chart"><div className="y-axis"><span>{money(maxSeries)}</span><span>{money(maxSeries / 2)}</span><span>$ 0</span></div><div className="bars">{series.length ? series.map((item) => <div className="bar-wrap" key={item.periodo}><span className="bar-orders">{item.num_pedidos}</span><div className="bar" title={`${dateLabel(item.periodo)}: ${money(item.total)} · ${item.num_pedidos} pedidos`} style={{ height: `${Math.max((Number(item.total) / maxSeries) * 100, 5)}%` }} /><span className="bar-date">{dateLabel(item.periodo)}</span></div>) : <EmptyState />}</div></div></article>
-        <article className="panel highlight-panel"><PanelHeading title="Artículo más vendido" meta="Valor total vendido" /><div className="highlight-content"><span className="rank-badge">#1</span><div><h2>{product[0]?.dimension || 'Sin datos'}</h2><p>{product[0] ? `${product[0].unidades || 0} unidades vendidas` : 'Consulta un período para los datos'}</p></div><strong title="Valor total vendido">{product[0] ? money(product[0].total) : '—'}</strong></div><div className="mini-stats"><span><b>{product[0]?.num_pedidos || 0}</b> Pedidos</span><span><b>{product[0]?.participacion_pct?.toFixed(1) || 0}%</b> Participación</span></div></article>
+        <article className="panel trend-panel"><PanelHeading title="Evolución de ventas" meta="Monto por día" />
+          <div className="chart">
+              {sectionLoading.series ? (
+                <ChartSkeleton />
+              ) : (
+                <>
+              <div className="y-axis">
+                <span>{money(maxSeries)}</span>
+                <span>{money(maxSeries / 2)}</span>
+                <span>$ 0</span>
+              </div>
+              <div className="bars">
+                {series.length ? series.map((item) => (
+                  <div className="bar-wrap" key={item.periodo}>
+                    <span className="bar-orders">{item.num_pedidos}</span>
+                    <div
+                      className="bar"
+                      title={`${dateLabel(item.periodo)}: ${money(item.total)} · ${item.num_pedidos} pedidos`}
+                      style={{ height: `${Math.max((Number(item.total) / maxSeries) * 100, 5)}%` }}
+                    />
+                    <span className="bar-date">{dateLabel(item.periodo)}</span>
+                  </div>
+                )) : <EmptyState />}
+              </div>
+            </>
+            )}
+          </div>
+        </article>
+        <article className="panel highlight-panel"><PanelHeading title="Artículo más vendido" meta="Valor total vendido" />
+          {sectionLoading.productRanking ? (
+            <Skeleton className="skeleton-highlight" />
+          ) : (
+            <div className="highlight-content">
+              <span className="rank-badge">#1</span>
+              <div>
+                <h2>{product[0]?.dimension || 'Sin datos'}</h2>
+                <p>{product[0] ? `${product[0].unidades || 0} unidades vendidas` : 'Consulta un período para los datos'}</p>
+              </div>
+              <strong title="Valor total vendido">
+                {product[0] ? money(product[0].total) : '—'}
+              </strong>
+            </div>
+          )}
+          <div className="mini-stats"><span><b>{product[0]?.num_pedidos || 0}</b> Pedidos</span><span><b>{product[0]?.participacion_pct?.toFixed(1) || 0}%</b> Participación</span></div>
+        </article>
       </section>
 
       {/* Ranking de productos y vendedoras destacadas */}
       <section className="dashboard-grid lower-grid">
-        <article className="panel ranking-panel"><PanelHeading title="Listado de productos" meta="Total vendido" />{product.length ? product.map((item, index) => <div className="ranking-row" key={`${item.dimension}-${index}`}><span className="rank-number">{String(index + 1).padStart(2, '0')}</span><div className="row-main"><div className="row-label"><strong>{item.dimension}</strong><span>{item.unidades || 0} un.</span></div><div className="progress"><i style={{ width: `${(Number(item.total) / maxProduct) * 100}%` }} /></div></div><b className="row-total" title="Valor total vendido">{money(item.total)}</b></div>) : <EmptyState />}</article>
-        <article className="panel seller-panel"><PanelHeading title="Vendedoras destacadas" meta="Total vendido" />{sellers.slice(0, 10).map((seller, index) => <div className="seller-row" key={`${seller.dimension}-${index}`}><span className={`avatar avatar-${index}`}>{seller.dimension.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><div className="seller-info"><strong>{seller.dimension}</strong><span>{seller.num_pedidos} pedidos</span></div><span className="seller-average"><small>Ticket promedio</small><strong>{money(seller.ticket_promedio)}</strong></span><b title="Valor total vendido">{money(seller.total)}</b></div>)}{!sellers.length && <EmptyState />}</article>
+        <article className="panel ranking-panel"><PanelHeading title="Listado de productos" meta="Total vendido" />
+          {sectionLoading.productRanking ? (
+            Array.from({ length: 7 }).map((_, index) => (
+              <div className="skeleton-row" key={index}>
+                <Skeleton className="skeleton-line" />
+              </div>
+            ))
+          ) : product.length ? (
+            product.map((item, index) => (
+              <div className="ranking-row" key={`${item.dimension}-${index}`}>
+                <span className="rank-number">{String(index + 1).padStart(2, '0')}</span>
+                <div className="row-main">
+                  <div className="row-label">
+                    <strong>{item.dimension}</strong>
+                    <span>{item.unidades || 0} un.</span>
+                  </div>
+                  <div className="progress">
+                    <i style={{ width: `${(Number(item.total) / maxProduct) * 100}%` }} />
+                  </div>
+                </div>
+                <b className="row-total">{money(item.total)}</b>
+              </div>
+            ))
+          ) : <EmptyState />}
+        </article>
+        <article className="panel seller-panel"><PanelHeading title="Vendedoras destacadas" meta="Total vendido" />
+          {sectionLoading.sellerRanking ? (
+            Array.from({ length: 5 }).map((_, index) => (
+              <div className="skeleton-row" key={index}>
+                <Skeleton className="skeleton-avatar" />
+                <Skeleton className="skeleton-line" />
+              </div>
+            ))
+          ) : (
+            <>
+              {sellers.slice(0, 10).map((seller, index) => <div className="seller-row" key={`${seller.dimension}-${index}`}><span className={`avatar avatar-${index}`}>{seller.dimension.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><div className="seller-info"><strong>{seller.dimension}</strong><span>{seller.num_pedidos} pedidos</span></div><span className="seller-average"><small>Ticket promedio</small><strong>{money(seller.ticket_promedio)}</strong></span><b title="Valor total vendido">{money(seller.total)}</b></div>)}{!sellers.length && <EmptyState />}
+            </>
+          )}
+        </article>
       </section>
 
       {/* Panel de pedidos consultados */} 
-      <section className="panel activity-panel"><PanelHeading title="Listado de pedidos" meta="Últimos pedidos" /><div className="activity-layout"><div className="orders">{orders.length ? orders.map((order) => <div className="order-row" key={order.id}><span className="order-icon"></span><div><strong>Pedido #{order.id}</strong><span>{orderDateLabel(order.fecha)} · {order.sucursal || 'PDV sin especificar'} · {order.vendedor_nombre || 'Vendedor sin asignar'}</span></div><b>{money(order.total)}</b><time>{new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit' }).format(new Date(order.fecha))}</time></div>) : <EmptyState />}</div><div className="peak-card"><span className="eyebrow">HORA PICO</span><strong>{peakHour ? `${String(peakHour.hora).padStart(2, '0')}:00` : '—'}</strong><p>{peakHour ? `${peakHour.num_pedidos} pedidos concentrados` : 'Sin actividad disponible'}</p></div></div></section>
+      <section className="panel activity-panel">
+        <PanelHeading title="Listado de pedidos" meta="Últimos pedidos" />
+        <div className="activity-layout">
+          <div className="orders">
+            {sectionLoading.orders ? (
+              Array.from({ length: 5 }).map((_, index) => (
+                <Skeleton className="skeleton-order" key={index} />
+              ))
+            ) : orders.length ? (
+              orders.map((order) => (
+                <div className="order-row" key={order.id}>
+                  <span className="order-icon"></span>
+
+                  <div>
+                    <strong>Pedido #{order.id}</strong>
+                    <span>
+                      {orderDateLabel(order.fecha)} · {order.sucursal || 'PDV sin especificar'} · {order.vendedor_nombre || 'Vendedor sin asignar'}
+                    </span>
+                  </div>
+                  <b>{money(order.total)}</b>
+                  <time>
+                    {new Intl.DateTimeFormat('es-AR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }).format(new Date(order.fecha))}
+                  </time>
+                </div>
+              ))
+            ) : (
+              <EmptyState />
+            )}
+          </div>
+          <div className="peak-card">
+            <span className="eyebrow">HORA PICO</span>
+            {sectionLoading.hourly ? (
+              <>
+                <Skeleton className="skeleton-peak" />
+                <Skeleton className="skeleton-text" />
+              </>
+            ) : (
+              <>
+                <strong>
+                  {peakHour ? `${String(peakHour.hora).padStart(2, '0')}:00` : '—'}
+                </strong>
+                <p>
+                  {peakHour
+                    ? `${peakHour.num_pedidos} pedidos concentrados`
+                    : 'Sin actividad disponible'}
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
     </main> 
   </div>
 }

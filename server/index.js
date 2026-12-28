@@ -11,6 +11,9 @@ const dashboardRequests = new Map()
 const pdvRequests = new Map()
 const sellerCache = new Map()
 const sellerRequests = new Map()
+const summaryCache = new Map()
+const summaryRequests = new Map()
+
 // Consulta compartida de estadísticas de vendedoras
 async function getSellerStats({ desde, hasta, pdv }) {
   const cacheKey = JSON.stringify({ desde, hasta, pdv: pdv || '' })
@@ -44,6 +47,7 @@ let pdvCache = null
 if (!apiKey) console.warn('CALLCENTER_API_KEY no está definida; las consultas protegidas fallarán.')
 
 app.use(cors())
+
 //Autenticación con la API de Callcenter
 async function apiGet(path, params) {
   const start = Date.now()
@@ -70,6 +74,7 @@ async function apiGet(path, params) {
     throw error
   }
 }
+
 //Normalización de la lista de PDV para que tengan un formato consistente y se puedan filtrar correctamente
 function normalizarPdvs(payload) {
   const sources = []
@@ -93,6 +98,7 @@ function normalizarPdvs(payload) {
     return key && array.findIndex((candidate) => String(candidate.nombre || candidate.id || '').trim().toLowerCase() === key) === index
   })
 }
+
 //Extrae la lista de items desde un payload
 function getItems(payload) {
   if (Array.isArray(payload)) return payload
@@ -100,12 +106,14 @@ function getItems(payload) {
   const candidates = [payload.items, payload.data, payload.result, payload.results, payload.records]
   return candidates.find(Array.isArray) || []
 }
+
 //Verifica si un nombre de producto está en la lista de productos excluidos
 function isExcludedProductName(name) {
   const normalized = String(name || '').replace(/\s+/g, ' ').trim()
   if (!normalized) return true
   return [...excludedProductNames].some((excluded) => excluded.toLowerCase() === normalized.toLowerCase())
 }
+
 //Filtra los productos excluidos de una lista de items
 function excludeGiftProducts(items = []) {
   return items.filter((item) => {
@@ -113,6 +121,7 @@ function excludeGiftProducts(items = []) {
     return !isExcludedProductName(name)
   })
 }
+
 //Obtiene todos los pedidos de la API de Callcenter, paginando si es necesario
 async function getAllOrders(filters) {
   const pageSize = 1000
@@ -146,13 +155,274 @@ async function getAllOrders(filters) {
     const id = String(item.id)
 
     if (seenOrderIds.has(id)) return false
-
     seenOrderIds.add(id)
     return true
   })
-
   return { items: uniqueItems }
 }
+
+// Endpoint independiente para obtener los KPIs del dashboard
+app.get('/api/dashboard/resumen', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  const cacheKey = JSON.stringify({
+    desde,
+    hasta,
+    pdv: pdv || '',
+    vendedor: sellerId || ''
+  })
+
+  const cached = summaryCache.get(cacheKey)
+
+  if (cached && cached.expiresAt > Date.now()) {
+    return response.json(cached.data)
+  }
+
+  let sharedRequest = summaryRequests.get(cacheKey)
+
+  if (!sharedRequest) {
+    sharedRequest = apiGet('/stats/ventas/resumen', {
+      desde,
+      hasta,
+      pdv,
+      vendedor: sellerId
+    })
+      .then((data) => {
+        summaryCache.set(cacheKey, {
+          data,
+          expiresAt: Date.now() + 180_000
+        })
+
+        return data
+      })
+      .finally(() => summaryRequests.delete(cacheKey))
+
+    summaryRequests.set(cacheKey, sharedRequest)
+  }
+
+  try {
+    response.json(await sharedRequest)
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudieron consultar los KPIs'
+    })
+  }
+})
+
+// Endpoint independiente para obtener la evolución de ventas
+app.get('/api/dashboard/series', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  try {
+    const data = await apiGet('/stats/ventas/por-periodo', {
+      desde,
+      hasta,
+      pdv,
+      vendedor: sellerId,
+      granularidad: 'dia',
+      incluir_totales: true
+    })
+
+    response.json(data)
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudo consultar la evolución de ventas'
+    })
+  }
+})
+
+// Endpoint independiente para obtener el ranking de productos
+app.get('/api/dashboard/productos', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  try {
+    const data = await apiGet('/stats/ventas/por-producto', {
+      desde,
+      hasta,
+      pdv,
+      vendedor: sellerId,
+      top: 12
+    })
+
+    response.json(data)
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudo consultar el ranking de productos'
+    })
+  }
+})
+
+// Endpoint independiente para obtener el ranking de vendedoras
+app.get('/api/dashboard/vendedoras', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  try {
+    const data = await getSellerStats({ desde, hasta, pdv })
+
+    const items = (Array.isArray(data) ? data : data.items || [])
+      .filter((item) => !sellerId || Number(item.vendedor_id) === sellerId)
+      .slice(0, 10)
+
+    response.json({
+      ...data,
+      items
+    })
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudo consultar el ranking de vendedoras'
+    })
+  }
+})
+
+// Endpoint independiente para obtener las ventas por hora
+app.get('/api/dashboard/horas', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  try {
+    const data = await apiGet('/stats/ventas/por-hora', {
+      desde,
+      hasta,
+      pdv,
+      vendedor: sellerId,
+      agrupar_por_dia_semana: false
+    })
+
+    response.json(data)
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudo consultar las ventas por hora'
+    })
+  }
+})
+
+// Endpoint independiente para obtener los pedidos
+app.get('/api/dashboard/pedidos', async (request, response) => {
+  const { desde, hasta, pdv, vendedor } = request.query
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const sellerId = vendedor === undefined || vendedor === ''
+    ? undefined
+    : Number(vendedor)
+
+  if (sellerId !== undefined && (!Number.isSafeInteger(sellerId) || sellerId <= 0)) {
+    return response.status(400).json({
+      message: 'vendedora debe ser un ID entero positivo'
+    })
+  }
+
+  try {
+    const data = await getAllOrders({
+      desde,
+      hasta,
+      pdv,
+      vendedor: sellerId
+    })
+
+    response.json(data)
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudieron consultar los pedidos'
+    })
+  }
+})
+
 //Endpoint para obtener los datos del dashboard, con caching y manejo de requests compartidos(opotimización para evitar múltiples requests a la API de Callcenter)
 app.get('/api/dashboard', async (request, response) => {
   const dashboardStart = Date.now()
@@ -192,7 +462,7 @@ app.get('/api/dashboard', async (request, response) => {
         hourly,
         orders,
       }
-      dashboardCache.set(cacheKey, { data, expiresAt: Date.now() + 60_000 })
+      dashboardCache.set(cacheKey, { data, expiresAt: Date.now() + 180_000 })
       return data
     }).finally(() => dashboardRequests.delete(cacheKey))
     dashboardRequests.set(cacheKey, sharedRequest)
@@ -207,6 +477,7 @@ app.get('/api/dashboard', async (request, response) => {
     response.status(502).json({ message: error instanceof Error ? error.message : 'No se pudo consultar la API' })
   }
 })
+
 // Entrega vendedoras con actividad en el rango de fechas y PDV seleccionados.
 app.get('/api/vendedoras', async (request, response) => {
   const { desde, hasta, pdv } = request.query
@@ -245,6 +516,7 @@ app.get('/api/vendedoras', async (request, response) => {
     })
   }
 })
+
 //Endpoint para obtener la lista de PDV
 app.get('/api/pdvs', async (request, response) => {
   try {
@@ -268,6 +540,7 @@ app.get('/api/pdvs', async (request, response) => {
     response.status(502).json({ message: error instanceof Error ? error.message : 'No se pudo consultar los PDV' })
   } 
 })
+
 //Inicia el servidor en el puerto especificado
 app.listen(port, '0.0.0.0', () => {
   console.log(`Dashboard API ejecutándose en el puerto ${port}`)

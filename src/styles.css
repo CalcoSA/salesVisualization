@@ -146,3 +146,91 @@ button, input, select { font: inherit; }
 	.bar-wrap { flex-basis: 31px; min-width: 31px; }
 	.bar-wrap span { font-size: 8px; }
 }
+
+/* Skeleton loaders */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #eae5dd;
+}
+
+.skeleton::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgb(255 255 255 / 65%),
+    transparent
+  );
+  animation: skeleton-shimmer 1.4s infinite;
+}
+
+@keyframes skeleton-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-text {
+  height: 12px;
+  margin: 8px 0;
+}
+
+.skeleton-value {
+  width: 70%;
+  height: 29px;
+  margin-top: 18px;
+}
+
+.skeleton-chart {
+  display: flex;
+  height: 220px;
+  align-items: flex-end;
+  justify-content: space-around;
+  gap: 10px;
+  padding: 10px;
+}
+
+.skeleton-bar {
+  width: 7%;
+  border-radius: 5px 5px 0 0;
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  margin-bottom: 20px;
+}
+
+.skeleton-line {
+  flex: 1;
+  height: 13px;
+}
+
+.skeleton-avatar {
+  width: 31px;
+  height: 31px;
+  flex: 0 0 31px;
+  border-radius: 50%;
+}
+
+.skeleton-order {
+  height: 48px;
+  margin-bottom: 8px;
+}
+
+.skeleton-highlight {
+  height: 90px;
+  margin: 30px 0;
+}
+
+.skeleton-peak {
+  width: 85px;
+  height: 40px;
+  margin: 12px 0;
+}
