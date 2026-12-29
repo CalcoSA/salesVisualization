@@ -354,9 +354,9 @@ function App() {
           <button className="apply-button" onClick={load} disabled={loading}>{loading ? 'Cargando...' : 'Consultar'}</button>
           <button className="export-button" onClick={exportToExcel} disabled={loading || !series.length}>Exportar</button>
         </div>
+      </section>
 
       {/* Panel de KPIs */}
-      </section>
       {error && <div className="error-banner">{error}. Revisa que el servidor esté ejecutándose y vuelve a intentar.</div>}
       <section className="kpi-grid">
         {sectionLoading.summary ? (
