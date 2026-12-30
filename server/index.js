@@ -27,7 +27,7 @@ async function getSellerStats({ desde, hasta, pdv }) {
       desde,
       hasta,
       pdv,
-      top: 200
+      top: 100
     })
       .then((payload) => {
         sellerCache.set(cacheKey, {
@@ -342,6 +342,69 @@ app.get('/api/dashboard/vendedoras', async (request, response) => {
       message: error instanceof Error
         ? error.message
         : 'No se pudo consultar el ranking de vendedoras'
+    })
+  }
+})
+
+// Endpoint independiente para comparativo entre vendedoras (hasta 5 vendedoras)
+app.get('/api/dashboard/comparativo-vendedoras', async (request, response) => {
+  const { desde, hasta, pdv } = request.query
+  const vendedorasParam = request.query.vendedoras
+
+  if (!desde || !hasta) {
+    return response.status(400).json({
+      message: 'desde y hasta son obligatorios'
+    })
+  }
+
+  const vendedoras = String(vendedorasParam || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+
+  if (
+    vendedoras.length < 1 ||
+    vendedoras.length > 5 ||
+    vendedoras.some((id) => !/^[1-9]\d*$/.test(id)) ||
+    new Set(vendedoras).size !== vendedoras.length
+  ) {
+    return response.status(400).json({
+      message: 'Selecciona entre una y cinco vendedoras con nombres válidos y sin repetir'
+    })
+  }
+
+  try {
+    const data = await getSellerStats({ desde, hasta, pdv })
+    const items = getItems(data)
+
+    const comparativo = vendedoras.map((id) => {
+      const seller = items.find(
+        (item) => String(item.cod_dimension) === id
+      )
+
+      if (!seller) return null
+
+      return {
+        id,
+        nombre: seller.dimension,
+        total: seller.total,
+        num_pedidos: seller.num_pedidos,
+        ticket_promedio: seller.ticket_promedio,
+        participacion_pct: seller.participacion_pct
+      }
+    })
+
+    response.json({
+      desde,
+      hasta,
+      pdv: pdv || null,
+      items: comparativo.filter(Boolean)
+    })
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error
+        ? error.message
+        : 'No se pudo realizar el comparativo de vendedoras'
     })
   }
 })

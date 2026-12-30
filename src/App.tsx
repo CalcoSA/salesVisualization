@@ -4,6 +4,8 @@ import writeXlsxFile from 'write-excel-file/browser'
 type Kpis = { total: string; num_pedidos: number; ticket_promedio: string; num_pdvs_activos: number; num_clientes_distintos: number }
 type RankingRow = { dimension: string; total: string; num_pedidos: number; ticket_promedio: string; participacion_pct: number; unidades?: number }
 type SellerOption = { id: string; nombre: string; num_pedidos: number; ticket_promedio: string; total: string }
+type SellerComparison = {id: string; nombre: string; total: string; num_pedidos: number; ticket_promedio: string; participacion_pct: number }
+type SellerComparisonResponse = {desde: string; hasta: string; pdv: string | null; items: SellerComparison[]}
 type Dashboard = {
   summary?: { kpis: Kpis }
   series?: { items: Array<{ periodo: string; total: string; num_pedidos: number }> }
@@ -58,6 +60,11 @@ function App() {
   const [data, setData] = useState<Dashboard>({})
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [selectedComparisonSellers, setSelectedComparisonSellers] = useState<string[]>([])
+  const [comparisonData, setComparisonData] = useState<SellerComparison[]>([])
+  const [comparisonLoading, setComparisonLoading] = useState(false)
+  const [comparisonError, setComparisonError] = useState('')
+  const [comparisonSearch, setComparisonSearch] = useState('')
 
   const [sectionLoading, setSectionLoading] = useState({
     summary: false,
@@ -235,6 +242,57 @@ function App() {
     }
   }, [])
 
+  useEffect(() => {
+    if (selectedComparisonSellers.length === 0) {
+      setComparisonData([])
+      setComparisonError('')
+      return
+    }
+
+    const controller = new AbortController()
+
+    async function loadComparison() {
+      setComparisonLoading(true)
+      setComparisonError('')
+
+        try {
+          const params = new URLSearchParams({
+            desde,
+            hasta,
+            vendedoras: selectedComparisonSellers.join(',')
+          })
+
+          if (selectedPdv) {
+            params.set('pdv', selectedPdv)
+          }
+
+          const response = await fetch(
+            `/api/dashboard/comparativo-vendedoras?${params}`,
+            { signal: controller.signal }
+          )
+
+          if (!response.ok) {
+            throw new Error('No se pudo cargar el comparativo')
+          }
+
+            const result: SellerComparisonResponse = await response.json()
+          setComparisonData(result.items)
+        } catch (err) {
+            if (err instanceof Error && err.name !== 'AbortError') {
+            setComparisonError(err.message)
+          }
+      } finally {
+        if (!controller.signal.aborted) {
+          setComparisonLoading(false)
+          }
+      }
+    }
+
+    loadComparison()
+
+    return () => controller.abort()
+  }, [desde, hasta, selectedPdv, selectedComparisonSellers])
+
   const excludedProducts = new Set(['Bono de Regalo $50,000','Bono de Regalo $70,000','Bono de Regalo $100,000','Bono de Regalo $200,000','Domicilio'])
   const kpis = data.summary?.kpis
   const series = data.series?.items || []
@@ -326,6 +384,33 @@ function App() {
       ] })
     }
 
+    if (comparisonData.length) {
+      sheets.push({
+        sheet: 'Comparativo vendedoras',
+        data: [
+          ['Indicador', 'Valor'],
+          ['Desde', desde],
+          ['Hasta', hasta],
+          ['PDV', selectedPdv || 'Todos'],
+          [],
+          [
+            'Vendedora',
+            'Ventas totales',
+            'Pedidos',
+            'Ticket promedio',
+            'Participación %'
+          ],
+          ...comparisonData.map((seller) => [
+            seller.nombre,
+            Number(seller.total || 0),
+            Number(seller.num_pedidos || 0),
+            Number(seller.ticket_promedio || 0),
+            Number(seller.participacion_pct || 0)
+          ])
+        ]
+      })
+    }
+
     const blob = await writeXlsxFile(sheets).toBlob()
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -336,6 +421,24 @@ function App() {
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
   }
+
+  //Funcion para el comparativo de vendedoras, limita a 5 vendedoras seleccionadas
+  function handleComparisonSellerChange(id: string) {
+    setSelectedComparisonSellers((current) => {
+      if (current.includes(id)) {
+        return current.filter((sellerId) => sellerId !== id)
+      }
+
+      if (current.length >= 5) {
+        setComparisonError('Puedes seleccionar máximo cinco vendedoras')
+        return current
+      }
+
+      setComparisonError('')
+      return [...current, id]
+    })
+  }
+
   //Cabecera de la página
   return <div className="app-shell">
     <header className="topbar">
@@ -354,9 +457,98 @@ function App() {
           <button className="apply-button" onClick={load} disabled={loading}>{loading ? 'Cargando...' : 'Consultar'}</button>
           <button className="export-button" onClick={exportToExcel} disabled={loading || !series.length}>Exportar</button>
         </div>
-
-      {/* Panel de KPIs */}
       </section>
+
+      {/* Comparativo de vendedoras */}
+      <section className="comparison-panel">
+        <h2>Comparativo entre vendedoras</h2>
+
+        <div className="comparison-selector">
+          <div className="comparison-selected">
+            {selectedComparisonSellers.map((id) => {
+              const seller = sellerOptions.find((item) => item.id === id)
+
+              if (!seller) return null
+
+              return (
+                <span className="comparison-chip" key={id}>
+                  {seller.nombre}
+                  <button
+                    type="button"
+                    onClick={() => handleComparisonSellerChange(id)}
+                    aria-label={`Quitar ${seller.nombre}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              )
+            })}
+          </div>
+          <details className="comparison-dropdown">
+            <summary>
+              Seleccionar vendedoras ({selectedComparisonSellers.length}/5)
+            </summary>
+
+            <input
+              type="text"
+              placeholder="Buscar vendedora..."
+              value={comparisonSearch}
+              onChange={(event) => setComparisonSearch(event.target.value)}
+            />
+
+            <div className="comparison-options">
+              {sellerOptions
+                .filter((seller) =>
+                  seller.nombre.toLowerCase().includes(comparisonSearch.toLowerCase())
+                )
+                .map((seller) => (
+                  <label key={seller.id}>
+                    <input
+                      type="checkbox"
+                      checked={selectedComparisonSellers.includes(seller.id)}
+                      onChange={() => handleComparisonSellerChange(seller.id)}
+                      disabled={
+                        !selectedComparisonSellers.includes(seller.id) &&
+                        selectedComparisonSellers.length >= 5
+                      }
+                    />
+                    {seller.nombre}
+                  </label>
+                ))}
+            </div>
+          </details>
+        </div>
+        {comparisonLoading && <p>Cargando comparativo...</p>}
+        {comparisonError && <p className="comparison-error">{comparisonError}</p>}
+        {comparisonData.length > 0 && (
+          <div className="comparison-table-wrapper">
+            <table className="comparison-table">
+              <thead>
+                <tr>
+                  <th>Vendedora</th>
+                  <th>Ventas</th>
+                  <th>Pedidos</th>
+                  <th>Ticket promedio</th>
+                  <th>Participación</th>
+                </tr>
+              </thead>
+              <tbody>
+                {comparisonData.map((seller) => (
+                  <tr key={seller.id}>
+                    <td>{seller.nombre}</td>
+                    <td>{money(Number(seller.total))}</td>
+                    <td>{seller.num_pedidos.toLocaleString('es-CO')}</td>
+                    <td>{money(Number(seller.ticket_promedio))}</td>
+                    <td>{seller.participacion_pct.toFixed(2)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      
+      {/* Panel de KPIs */}
       {error && <div className="error-banner">{error}. Revisa que el servidor esté ejecutándose y vuelve a intentar.</div>}
       <section className="kpi-grid">
         {sectionLoading.summary ? (
